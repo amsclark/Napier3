@@ -159,7 +159,7 @@ def group_cases(cases):
     return case_dict, sorted(case_dict)
 
 
-def plan_searches(keys, case_dict, people, found_by=None):
+def plan_searches(keys, case_dict, people, found_by=None, case_found_by=None):
     """The cases somebody picked, split by the search that has to precede them.
 
     Iowa Courts matches a name exactly as it is written on the case, so a client
@@ -174,24 +174,36 @@ def plan_searches(keys, case_dict, people, found_by=None):
     will -- and the same case written into the workbook twice doubles what the
     client owes, on every sheet, quietly.
 
+    A case follows the first spelling whose results listed that case, which is
+    case_found_by. One defendant key can be listed by two spellings, and the
+    second can list more cases under it than the first did; those cases are only
+    served while the second spelling's results are what ICOS holds. A job from
+    before case_found_by existed has none, and falls back to found_by for the
+    key, then to the first search.
+
     Groups that nobody picked anything out of are dropped, so a spelling that
     found only people who were somebody else costs no search.
     """
     people = list(people or [])
     found_by = found_by or {}
+    case_found_by = case_found_by or {}
     groups = [[] for _ in people] or [[]]
     seen = set()
     for key in keys:
-        index = found_by.get(key, 0)
-        if not 0 <= index < len(groups):
-            # A key the search job has no record of finding. It came off a
-            # result that predates the alias support, or off a browser. Either
-            # way the first search is the only one that can be repeated for it.
-            index = 0
         for case_id in case_dict.get(key, []):
             if case_id in seen:
                 continue
             seen.add(case_id)
+            # Never earlier than the spelling that found the key. A case first
+            # listed by spelling 1 under another defendant, and listed under
+            # this one only by spelling 2, is served while spelling 2 is held.
+            index = max(case_found_by.get(case_id, 0), found_by.get(key, 0))
+            if not 0 <= index < len(groups):
+                # A case the search job has no record of finding. It came off a
+                # result that predates the alias support, or off a browser.
+                # Either way the first search is the only one that can be
+                # repeated for it.
+                index = 0
             groups[index].append(case_id)
     return [{'person': people[index] if index < len(people) else None,
              'case_ids': case_ids}
@@ -418,6 +430,7 @@ def search_task(job, username, password, people):
         client.login(username, password)
 
         searches, case_dict, found_by = [], {}, {}
+        case_found_by = {}
         first_error = None
         for index, person in enumerate(people):
             _stop_if_asked(job)
@@ -454,6 +467,10 @@ def search_task(job, username, password, people):
                 already = set(case_dict.setdefault(key, []))
                 case_dict[key].extend(case_id for case_id in found[key]
                                       if case_id not in already)
+                # Per case as well, because a later spelling can list more
+                # cases under a key an earlier one already found.
+                for case_id in found[key]:
+                    case_found_by.setdefault(case_id, index)
                 # First one wins. Either search can be put back in front of
                 # ICOS to pull these cases, and the first is the one most likely
                 # to be the fuller spelling staff typed first.
@@ -488,6 +505,7 @@ def search_task(job, username, password, people):
             "person": people[0] if people else None,
             "people": people,
             "found_by": found_by,
+            "case_found_by": case_found_by,
             "searches": searches,
         }
         job.log("Found %d case%s across %d name%s."
@@ -741,7 +759,7 @@ def batch_search_task(job, username, password, people, rejected=()):
             entry = {'name': roster.describe(person), 'keys': [], 'cases': {},
                      'too_many_results': False, 'error': None,
                      'person': person, 'people': roster.spellings(person),
-                     'found_by': {}}
+                     'found_by': {}, 'case_found_by': {}}
             clients.append(entry)
             # One client, one or more spellings. A clinic list carries an "aka"
             # for the same reason a single search does: Iowa Courts matches the
@@ -784,6 +802,8 @@ def batch_search_task(job, username, password, people, rejected=()):
                         case_id for case_id in found[key]
                         if case_id not in already)
                     entry['found_by'].setdefault(key, spelling)
+                    for case_id in found[key]:
+                        entry['case_found_by'].setdefault(case_id, spelling)
                 entry['too_many_results'] = (entry['too_many_results']
                                              or too_many)
             entry['keys'] = sorted(entry['cases'])
@@ -1094,16 +1114,16 @@ def _zip_workbooks(built, is_lite):
 
 
 def crs_task(job, session_token, keys, case_dict, def_name, def_dob, is_lite,
-             person=None, people=None, found_by=None):
+             person=None, people=None, found_by=None, case_found_by=None):
     """person is the search that produced these cases, carried for the retry.
 
     Optional because a job that started before the search job recorded it has
     none, and a run with no way back is still a run worth finishing. The finish
     page just does not offer another go.
 
-    people and found_by are what a client searched under more than one spelling
-    needs: every spelling, and which of them found each defendant somebody
-    ticked. Absent, this is one search and behaves exactly as it always has,
+    people, found_by and case_found_by are what a client searched under more
+    than one spelling needs: every spelling, and which of them found each
+    defendant and each case somebody ticked. Absent, this is one search and behaves exactly as it always has,
     pulling straight off the result set already in front of ICOS.
     """
     client = icos_sessions.claim(session_token)
@@ -1123,7 +1143,8 @@ def crs_task(job, session_token, keys, case_dict, def_name, def_dob, is_lite,
     client.set_stop_check(lambda: job.cancelled)
 
     try:
-        searches = plan_searches(keys, case_dict, people or [person], found_by)
+        searches = plan_searches(keys, case_dict, people or [person], found_by,
+                                case_found_by)
         # Which spelling each case is docketed under, while the search results
         # are still here to say so. CASE DATA carries no name of its own.
         filed_as = docket_names(keys, case_dict)
