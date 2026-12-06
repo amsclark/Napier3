@@ -174,12 +174,14 @@ def plan_searches(keys, case_dict, people, found_by=None, case_found_by=None):
     will -- and the same case written into the workbook twice doubles what the
     client owes, on every sheet, quietly.
 
-    A case follows the first spelling whose results listed that case, which is
-    case_found_by. One defendant key can be listed by two spellings, and the
-    second can list more cases under it than the first did; those cases are only
-    served while the second spelling's results are what ICOS holds. A job from
-    before case_found_by existed has none, and falls back to found_by for the
-    key, then to the first search.
+    case_found_by maps a case to every spelling whose results listed it, in
+    order. One defendant key can be listed by several spellings, and a later
+    one can list more cases under it than an earlier one did; ICOS only serves
+    a case while the results that listed it are the ones it holds. A case
+    follows the spelling that found its key if that spelling listed it, else
+    the first spelling that did. A job from before case_found_by existed has
+    no record of a case, and falls back to found_by for the key, then to the
+    first search.
 
     Groups that nobody picked anything out of are dropped, so a spelling that
     found only people who were somebody else costs no search.
@@ -194,10 +196,16 @@ def plan_searches(keys, case_dict, people, found_by=None, case_found_by=None):
             if case_id in seen:
                 continue
             seen.add(case_id)
-            # Never earlier than the spelling that found the key. A case first
-            # listed by spelling 1 under another defendant, and listed under
-            # this one only by spelling 2, is served while spelling 2 is held.
-            index = max(case_found_by.get(case_id, 0), found_by.get(key, 0))
+            # Prefer the spelling that found the key, but only if its results
+            # listed this case. Otherwise use the first spelling that did.
+            key_index = found_by.get(key, 0)
+            listed = case_found_by.get(case_id)
+            if not listed:
+                index = key_index
+            elif key_index in listed:
+                index = key_index
+            else:
+                index = listed[0]
             if not 0 <= index < len(groups):
                 # A case the search job has no record of finding. It came off a
                 # result that predates the alias support, or off a browser.
@@ -470,7 +478,9 @@ def search_task(job, username, password, people):
                 # Per case as well, because a later spelling can list more
                 # cases under a key an earlier one already found.
                 for case_id in found[key]:
-                    case_found_by.setdefault(case_id, index)
+                    listed = case_found_by.setdefault(case_id, [])
+                    if index not in listed:
+                        listed.append(index)
                 # First one wins. Either search can be put back in front of
                 # ICOS to pull these cases, and the first is the one most likely
                 # to be the fuller spelling staff typed first.
@@ -803,7 +813,10 @@ def batch_search_task(job, username, password, people, rejected=()):
                         if case_id not in already)
                     entry['found_by'].setdefault(key, spelling)
                     for case_id in found[key]:
-                        entry['case_found_by'].setdefault(case_id, spelling)
+                        listed = entry['case_found_by'].setdefault(
+                            case_id, [])
+                        if spelling not in listed:
+                            listed.append(spelling)
                 entry['too_many_results'] = (entry['too_many_results']
                                              or too_many)
             entry['keys'] = sorted(entry['cases'])
@@ -1122,9 +1135,10 @@ def crs_task(job, session_token, keys, case_dict, def_name, def_dob, is_lite,
     page just does not offer another go.
 
     people, found_by and case_found_by are what a client searched under more
-    than one spelling needs: every spelling, and which of them found each
-    defendant and each case somebody ticked. Absent, this is one search and behaves exactly as it always has,
-    pulling straight off the result set already in front of ICOS.
+    than one spelling needs: every spelling, which of them found each
+    defendant, and which of them listed each case somebody ticked. Absent,
+    this is one search and behaves exactly as it always has, pulling straight
+    off the result set already in front of ICOS.
     """
     client = icos_sessions.claim(session_token)
     if client is None:
