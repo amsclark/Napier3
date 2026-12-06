@@ -150,3 +150,53 @@ class TestAClinicListWithAnAka:
         icos = FakeClient.instances[-1]
         assert icos.refused == [], icos.trace
         assert sorted(written[-1]) == sorted([FIRST_ONLY, LATE])
+
+
+# Three spellings. The first lists case C under one docket name; the second
+# finds the picked defendant under another docket name, with case D only; the
+# third lists C and D under that second docket name. C was never listed by the
+# spelling that found the defendant, so it has to follow a spelling that did
+# list it -- the first or the third -- and not the second.
+SHARED_C = '00000 SRCR000001'
+ONLY_D = '00000 OWCR000001'
+SPACED = '1900-01-01 AL HAMEED, ALI'
+
+THREE = [('Ali', '', 'Alhameed'), ('Ali', '', 'Al Hameed'),
+         ('A', '', 'Al Hameed')]
+THREE_RESULTS = {
+    ('ALI', 'ALHAMEED'): ('ALHAMEED', [SHARED_C]),
+    ('ALI', 'AL HAMEED'): ('AL HAMEED', [ONLY_D]),
+    ('A', 'AL HAMEED'): ('AL HAMEED', [SHARED_C, ONLY_D]),
+}
+
+
+class ThreeSpellingClient(ResultSetClient):
+    def search(self, first, middle, last):
+        self.searched.append((first, middle, last))
+        self.trace.append(('search', (first.upper(), last.upper())))
+        surname, cases = THREE_RESULTS.get((first.upper(), last.upper()),
+                                           ('NOBODY', []))
+        self.listed = set(cases)
+        return results_for(surname, 'ALI', cases)
+
+
+class TestThreeSpellings:
+    def test_a_case_follows_a_spelling_that_listed_it(
+            self, client, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(tasks, 'IcosClient', ThreeSpellingClient)
+        form = {'username': 'ILATEST', 'password': 'secret',
+                'firstname': [p[0] for p in THREE],
+                'middlename': [p[1] for p in THREE],
+                'lastname': [p[2] for p in THREE]}
+        response = client.post('/search', data=form)
+        search_id = response.headers['Location'].rsplit('/', 1)[-1]
+        await_job(client, search_id)
+        client.get('/results/' + search_id)
+        assert SPACED in jobs.get(search_id).result['keys']
+        started = client.post('/crs-job', json={'search_job_id': search_id,
+                                                'keys': [SPACED]})
+        state = await_job(client, started.get_json()['job_id'])
+        icos = FakeClient.instances[-1]
+        assert icos.refused == [], icos.trace
+        assert state['status'] == 'done'
+        assert sorted(written[-1]) == sorted([SHARED_C, ONLY_D])
