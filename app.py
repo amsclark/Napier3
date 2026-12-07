@@ -381,7 +381,8 @@ def batch_crs():
         searches = tasks.plan_searches(keys, entry['cases'],
                                        entry.get('people')
                                        or [entry.get('person')],
-                                       entry.get('found_by'))
+                                       entry.get('found_by'),
+                                       entry.get('case_found_by'))
         case_ids = [case_id for group in searches
                     for case_id in group['case_ids']]
         # The defendant key is "YYYY-MM-DD NAME", the way the search grouped it.
@@ -666,7 +667,8 @@ def crs_job():
                      def_name, def_dob, session.get('isLite', False),
                      search_job.result.get('person'),
                      search_job.result.get('people'),
-                     search_job.result.get('found_by'))
+                     search_job.result.get('found_by'),
+                     search_job.result.get('case_found_by'))
     remember_job(job)
     session.pop('icos_token', None)  # the CRS job owns it now and logs it off
     return jsonify({"job_id": job.id, "progress_url": url_for('progress', job_id=job.id)})
